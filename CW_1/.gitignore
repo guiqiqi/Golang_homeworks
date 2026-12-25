@@ -1,6 +1,8 @@
 # Binaries
 /bin/
 /order-service
+/order-service-api
+/defense/all-code.zip
 *.exe
 *.test
 

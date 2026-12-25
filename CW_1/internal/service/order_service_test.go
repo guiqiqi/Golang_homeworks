@@ -14,12 +14,13 @@ import (
 var errRepository = errors.New("repository failure")
 
 type repositoryStub struct {
-	orders    map[int64]order.Order
-	nextID    int64
-	createErr error
-	getErr    error
-	listErr   error
-	updateErr error
+	orders           map[int64]order.Order
+	nextID           int64
+	createErr        error
+	getErr           error
+	listErr          error
+	updateErr        error
+	transactionCount int
 }
 
 func newRepositoryStub(values ...order.Order) *repositoryStub {
@@ -75,18 +76,72 @@ func (repository *repositoryStub) List(_ context.Context) ([]order.Order, error)
 	return values, nil
 }
 
-func (repository *repositoryStub) Update(_ context.Context, value order.Order) (order.Order, error) {
+func (repository *repositoryStub) UpdateStatus(
+	_ context.Context,
+	id int64,
+	status order.Status,
+	changedAt time.Time,
+) (order.Order, error) {
 	if repository.updateErr != nil {
 		return order.Order{}, repository.updateErr
 	}
 
-	if _, ok := repository.orders[value.ID]; !ok {
+	value, ok := repository.orders[id]
+	if !ok {
 		return order.Order{}, order.ErrOrderNotFound
 	}
 
-	repository.orders[value.ID] = cloneOrder(value)
+	value.Status = status
+	value.History = append(value.History, order.StatusChange{
+		Status:    status,
+		ChangedAt: changedAt,
+	})
+	repository.orders[id] = cloneOrder(value)
 
 	return cloneOrder(value), nil
+}
+
+func (repository *repositoryStub) WithinTransaction(
+	ctx context.Context,
+	operation func(context.Context, order.Repository) error,
+) error {
+	repository.transactionCount++
+	return operation(ctx, repository)
+}
+
+func TestOrderService_UpdateStatusUsesTransaction(t *testing.T) {
+	t.Parallel()
+
+	repository := newRepositoryStub(order.Order{
+		ID:     1,
+		Status: order.StatusNew,
+		History: []order.StatusChange{
+			{Status: order.StatusNew, ChangedAt: time.Now().UTC()},
+		},
+	})
+	orderService := service.NewOrderService(repository)
+
+	_, err := orderService.UpdateStatus(context.Background(), 1, order.StatusProcessing)
+
+	require.NoError(t, err)
+	require.Equal(t, 1, repository.transactionCount)
+}
+
+func TestOrderService_CreateDoesNotMutateBeforeRepository(t *testing.T) {
+	t.Parallel()
+
+	items := []order.Item{{Name: "Keyboard", Quantity: 1, Price: 500000}}
+	repository := newRepositoryStub()
+	orderService := service.NewOrderService(repository)
+
+	created, err := orderService.Create(context.Background(), order.CreateOrderInput{Items: items})
+	require.NoError(t, err)
+
+	items[0].Name = "Mouse"
+	stored, err := orderService.GetByID(context.Background(), created.ID)
+
+	require.NoError(t, err)
+	require.Equal(t, "Keyboard", stored.Items[0].Name)
 }
 
 func TestOrderService_Create(t *testing.T) {

@@ -1,12 +1,15 @@
 package order
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
-// Repository describes the storage operations required by the business layer.
-// The current-control implementation must keep data in memory.
+// Repository defines storage and transaction boundaries used by the service.
 type Repository interface {
 	Create(ctx context.Context, value Order) (Order, error)
 	GetByID(ctx context.Context, id int64) (Order, error)
 	List(ctx context.Context) ([]Order, error)
-	Update(ctx context.Context, value Order) (Order, error)
+	UpdateStatus(ctx context.Context, id int64, status Status, changedAt time.Time) (Order, error)
+	WithinTransaction(ctx context.Context, operation func(context.Context, Repository) error) error
 }

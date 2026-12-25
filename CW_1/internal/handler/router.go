@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"time"
 
 	"example.com/order-service/internal/order"
 	"github.com/go-chi/chi/v5"
@@ -25,16 +26,25 @@ type OrderService interface {
 	History(ctx context.Context, id int64) ([]order.StatusChange, error)
 }
 
+type HealthChecker func(context.Context) error
+
 type Handler struct {
-	service OrderService
-	logger  *slog.Logger
+	service     OrderService
+	logger      *slog.Logger
+	healthCheck HealthChecker
 }
 
-func NewRouter(service OrderService, logger *slog.Logger) http.Handler {
-	handler := &Handler{service: service, logger: logger}
+func NewRouter(
+	service OrderService,
+	logger *slog.Logger,
+	healthCheck HealthChecker,
+	requestTimeout time.Duration,
+) http.Handler {
+	handler := &Handler{service: service, logger: logger, healthCheck: healthCheck}
 	router := chi.NewRouter()
 	router.Use(requestLoggingMiddleware(logger))
 	router.Use(recoveryMiddleware(logger))
+	router.Use(requestTimeoutMiddleware(requestTimeout))
 
 	router.Get("/health", handler.health)
 	router.Route("/api/v1/orders", func(route chi.Router) {
@@ -65,8 +75,26 @@ func NewRouter(service OrderService, logger *slog.Logger) http.Handler {
 // @Tags health
 // @Produce json
 // @Success 200 {object} HealthResponse
+// @Failure 408 {object} ErrorResponse
+// @Failure 503 {object} ErrorResponse
+// @Failure 504 {object} ErrorResponse
 // @Router /health [get]
-func (handler *Handler) health(response http.ResponseWriter, _ *http.Request) {
+func (handler *Handler) health(response http.ResponseWriter, request *http.Request) {
+	if handler.healthCheck != nil {
+		if err := handler.healthCheck(request.Context()); err != nil {
+			handler.logger.Error(
+				"database health check failed",
+				slog.String("request_id", requestIDFromContext(request.Context())),
+				slog.String("error", err.Error()),
+			)
+			writeError(response, http.StatusServiceUnavailable, ErrorResponse{
+				Error: "database is unavailable",
+				Code:  "DATABASE_UNAVAILABLE",
+			})
+			return
+		}
+	}
+
 	writeJSON(response, http.StatusOK, HealthResponse{Status: "ok"})
 }
 
@@ -80,7 +108,9 @@ func (handler *Handler) health(response http.ResponseWriter, _ *http.Request) {
 // @Param request body order.CreateOrderInput true "Order items"
 // @Success 201 {object} order.Order
 // @Failure 400 {object} ErrorResponse
+// @Failure 408 {object} ErrorResponse
 // @Failure 500 {object} ErrorResponse
+// @Failure 504 {object} ErrorResponse
 // @Router /api/v1/orders [post]
 func (handler *Handler) createOrder(response http.ResponseWriter, request *http.Request) {
 	var input order.CreateOrderInput
@@ -109,7 +139,9 @@ func (handler *Handler) createOrder(response http.ResponseWriter, request *http.
 // @Tags orders
 // @Produce json
 // @Success 200 {array} order.Order
+// @Failure 408 {object} ErrorResponse
 // @Failure 500 {object} ErrorResponse
+// @Failure 504 {object} ErrorResponse
 // @Router /api/v1/orders [get]
 func (handler *Handler) listOrders(response http.ResponseWriter, request *http.Request) {
 	orders, err := handler.service.List(request.Context())
@@ -134,8 +166,10 @@ func (handler *Handler) listOrders(response http.ResponseWriter, request *http.R
 // @Param id path integer true "Order ID"
 // @Success 200 {object} order.Order
 // @Failure 400 {object} ErrorResponse
+// @Failure 408 {object} ErrorResponse
 // @Failure 404 {object} ErrorResponse
 // @Failure 500 {object} ErrorResponse
+// @Failure 504 {object} ErrorResponse
 // @Router /api/v1/orders/{id} [get]
 func (handler *Handler) getOrder(response http.ResponseWriter, request *http.Request) {
 	id, ok := orderIDFromRequest(response, request)
@@ -163,9 +197,11 @@ func (handler *Handler) getOrder(response http.ResponseWriter, request *http.Req
 // @Param request body order.UpdateStatusInput true "New status"
 // @Success 200 {object} order.Order
 // @Failure 400 {object} ErrorResponse
+// @Failure 408 {object} ErrorResponse
 // @Failure 404 {object} ErrorResponse
 // @Failure 409 {object} ErrorResponse
 // @Failure 500 {object} ErrorResponse
+// @Failure 504 {object} ErrorResponse
 // @Router /api/v1/orders/{id}/status [patch]
 func (handler *Handler) updateOrderStatus(response http.ResponseWriter, request *http.Request) {
 	id, ok := orderIDFromRequest(response, request)
@@ -200,8 +236,10 @@ func (handler *Handler) updateOrderStatus(response http.ResponseWriter, request 
 // @Param id path integer true "Order ID"
 // @Success 200 {array} order.StatusChange
 // @Failure 400 {object} ErrorResponse
+// @Failure 408 {object} ErrorResponse
 // @Failure 404 {object} ErrorResponse
 // @Failure 500 {object} ErrorResponse
+// @Failure 504 {object} ErrorResponse
 // @Router /api/v1/orders/{id}/history [get]
 func (handler *Handler) getOrderHistory(response http.ResponseWriter, request *http.Request) {
 	id, ok := orderIDFromRequest(response, request)
@@ -263,6 +301,22 @@ func (handler *Handler) handleServiceError(response http.ResponseWriter, request
 		writeError(response, http.StatusBadRequest, ErrorResponse{
 			Error: message,
 			Code:  "INVALID_ORDER",
+		})
+	case errors.Is(err, context.DeadlineExceeded):
+		writeError(response, http.StatusGatewayTimeout, ErrorResponse{
+			Error: "request deadline exceeded",
+			Code:  "REQUEST_TIMEOUT",
+		})
+	case errors.Is(err, context.Canceled):
+		handler.logger.Info(
+			"request cancelled",
+			slog.String("method", request.Method),
+			slog.String("path", request.URL.Path),
+			slog.String("request_id", requestIDFromContext(request.Context())),
+		)
+		writeError(response, http.StatusRequestTimeout, ErrorResponse{
+			Error: "request cancelled",
+			Code:  "REQUEST_CANCELLED",
 		})
 	default:
 		handler.logger.Error(

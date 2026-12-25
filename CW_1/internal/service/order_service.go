@@ -6,15 +6,13 @@ import (
 	"math"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"example.com/order-service/internal/order"
 )
 
 type OrderService struct {
-	repository     order.Repository
-	statusUpdateMu sync.Mutex
+	repository order.Repository
 }
 
 func NewOrderService(repository order.Repository) *OrderService {
@@ -53,34 +51,40 @@ func (orderService *OrderService) List(ctx context.Context) ([]order.Order, erro
 }
 
 func (orderService *OrderService) UpdateStatus(ctx context.Context, id int64, status order.Status) (order.Order, error) {
-	orderService.statusUpdateMu.Lock()
-	defer orderService.statusUpdateMu.Unlock()
-
 	if !status.Valid() {
 		return order.Order{}, fmt.Errorf("%w: %q", order.ErrInvalidStatus, status)
 	}
 
-	current, err := orderService.repository.GetByID(ctx, id)
+	var updated order.Order
+	err := orderService.repository.WithinTransaction(ctx, func(transactionContext context.Context, repository order.Repository) error {
+		current, currentErr := repository.GetByID(transactionContext, id)
+		if currentErr != nil {
+			return currentErr
+		}
+
+		if !current.Status.CanTransitionTo(status) {
+			return fmt.Errorf(
+				"%w: %s -> %s",
+				order.ErrInvalidStatusTransition,
+				current.Status,
+				status,
+			)
+		}
+
+		var updateErr error
+		updated, updateErr = repository.UpdateStatus(
+			transactionContext,
+			id,
+			status,
+			time.Now().UTC(),
+		)
+		return updateErr
+	})
 	if err != nil {
 		return order.Order{}, err
 	}
 
-	if !current.Status.CanTransitionTo(status) {
-		return order.Order{}, fmt.Errorf(
-			"%w: %s -> %s",
-			order.ErrInvalidStatusTransition,
-			current.Status,
-			status,
-		)
-	}
-
-	current.Status = status
-	current.History = append(current.History, order.StatusChange{
-		Status:    status,
-		ChangedAt: time.Now().UTC(),
-	})
-
-	return orderService.repository.Update(ctx, current)
+	return updated, nil
 }
 
 func (orderService *OrderService) History(ctx context.Context, id int64) ([]order.StatusChange, error) {

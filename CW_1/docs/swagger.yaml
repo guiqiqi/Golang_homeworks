@@ -71,8 +71,7 @@ definitions:
     type: object
 info:
   contact: {}
-  description: Backend prototype for creating and managing orders with an in-memory
-    repository.
+  description: Backend service for creating and managing orders in PostgreSQL.
   title: Order Service API
   version: 1.0.0
 paths:
@@ -88,8 +87,16 @@ paths:
             items:
               $ref: '#/definitions/example_com_order-service_internal_order.Order'
             type: array
+        "408":
+          description: Request Timeout
+          schema:
+            $ref: '#/definitions/internal_handler.ErrorResponse'
         "500":
           description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_handler.ErrorResponse'
+        "504":
+          description: Gateway Timeout
           schema:
             $ref: '#/definitions/internal_handler.ErrorResponse'
       summary: List orders
@@ -118,8 +125,16 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/internal_handler.ErrorResponse'
+        "408":
+          description: Request Timeout
+          schema:
+            $ref: '#/definitions/internal_handler.ErrorResponse'
         "500":
           description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_handler.ErrorResponse'
+        "504":
+          description: Gateway Timeout
           schema:
             $ref: '#/definitions/internal_handler.ErrorResponse'
       summary: Create an order
@@ -149,8 +164,16 @@ paths:
           description: Not Found
           schema:
             $ref: '#/definitions/internal_handler.ErrorResponse'
+        "408":
+          description: Request Timeout
+          schema:
+            $ref: '#/definitions/internal_handler.ErrorResponse'
         "500":
           description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_handler.ErrorResponse'
+        "504":
+          description: Gateway Timeout
           schema:
             $ref: '#/definitions/internal_handler.ErrorResponse'
       summary: Get an order
@@ -182,8 +205,16 @@ paths:
           description: Not Found
           schema:
             $ref: '#/definitions/internal_handler.ErrorResponse'
+        "408":
+          description: Request Timeout
+          schema:
+            $ref: '#/definitions/internal_handler.ErrorResponse'
         "500":
           description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_handler.ErrorResponse'
+        "504":
+          description: Gateway Timeout
           schema:
             $ref: '#/definitions/internal_handler.ErrorResponse'
       summary: Get order status history
@@ -222,12 +253,20 @@ paths:
           description: Not Found
           schema:
             $ref: '#/definitions/internal_handler.ErrorResponse'
+        "408":
+          description: Request Timeout
+          schema:
+            $ref: '#/definitions/internal_handler.ErrorResponse'
         "409":
           description: Conflict
           schema:
             $ref: '#/definitions/internal_handler.ErrorResponse'
         "500":
           description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_handler.ErrorResponse'
+        "504":
+          description: Gateway Timeout
           schema:
             $ref: '#/definitions/internal_handler.ErrorResponse'
       summary: Change order status
@@ -243,6 +282,18 @@ paths:
           description: OK
           schema:
             $ref: '#/definitions/internal_handler.HealthResponse'
+        "408":
+          description: Request Timeout
+          schema:
+            $ref: '#/definitions/internal_handler.ErrorResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/internal_handler.ErrorResponse'
+        "504":
+          description: Gateway Timeout
+          schema:
+            $ref: '#/definitions/internal_handler.ErrorResponse'
       summary: Check service health
       tags:
       - health
@@ -250,7 +301,7 @@ produces:
 - application/json
 swagger: "2.0"
 tags:
-- description: Service availability
+- description: Service and database availability
   name: health
 - description: Order management
   name: orders

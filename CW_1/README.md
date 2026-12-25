@@ -1,84 +1,208 @@
-# Order Service
+# Order Service — итоговый проект по Go
 
-Первый рабочий прототип backend-сервиса заказов на Go. Сервис принимает и валидирует заказы, рассчитывает стоимость, управляет допустимыми переходами статусов и хранит историю изменений.
-
-На текущем этапе данные хранятся в памяти процесса и сбрасываются при перезапуске приложения.
+Backend-сервис заказов с PostgreSQL, транзакциями, версионированными миграциями, контекстом HTTP-запросов и корректной остановкой сервера. Контракт REST API из КР №1 сохранён.
 
 ## Возможности
 
-- создание заказа из одной или нескольких позиций;
-- автоматический расчёт итоговой стоимости;
-- получение одного заказа и списка заказов;
-- изменение статуса по заданным бизнес-правилам;
-- получение истории статусов;
-- валидация JSON и предметных данных;
-- единый JSON-формат ошибок;
-- структурированные логи `log/slog`;
-- middleware логирования и восстановления после паники;
-- Swagger UI и сгенерированная спецификация;
-- table-driven модульные тесты бизнес-логики.
+- создание, получение и список заказов;
+- валидация позиций и расчёт итоговой стоимости без переполнения;
+- разрешённые переходы `new → processing → completed`, `new → cancelled`, `processing → cancelled`;
+- история статусов в хронологическом порядке;
+- единый JSON-формат ошибок и безопасное отображение внутренних ошибок;
+- актуальный Swagger/OpenAPI и структурированные JSON-логи;
+- пул соединений `pgxpool` и проверка PostgreSQL при старте и в `/health`;
+- атомарное создание заказа и атомарная смена статуса с записью истории;
+- передача `r.Context()` от HTTP-запроса до SQL;
+- обработка `SIGINT`/`SIGTERM` и graceful shutdown с таймаутом;
+- модульные, API и интеграционные тесты, включая откат транзакций;
+- многоэтапный Dockerfile и Docker Compose.
+
+## Требования
+
+- Go 1.25 или новее;
+- Docker с Compose v2 для запуска PostgreSQL и контейнерной версии;
+- `curl` для проверки API;
+- `jq` для автоматических проверок в `defense/demo.sh`;
+- `make` для сокращённых команд, не обязателен.
+
+Все команды выполняются из каталога `CW_1`. Если клонирован общий репозиторий домашних работ, сначала выполните:
+
+```bash
+git clone https://github.com/guiqiqi/Golang_homeworks.git
+cd Golang_homeworks/CW_1
+```
+
+## Быстрый старт из чистого клона
+
+```bash
+cp .env.example .env
+docker compose up -d postgres
+docker compose exec postgres pg_isready -U order_service -d order_service
+make migrate-up
+set -a
+source .env
+set +a
+make run
+```
+
+Проверка в другом терминале:
+
+```bash
+curl -i http://localhost:8080/health
+```
+
+Swagger UI: `http://localhost:8080/swagger/index.html`.
+
+Переменные из `.env` загружаются в окружение командой `source .env`; само приложение этот файл не читает. В `.env.example` находятся только безопасные локальные значения.
+
+## Запуск всего проекта в Docker
+
+```bash
+docker compose up -d --build
+docker compose ps
+curl -i http://localhost:8080/health
+```
+
+Сервис `migrate` применяет миграции, после чего запускается `app`. PostgreSQL использует постоянный том.
+
+Остановка без удаления данных:
+
+```bash
+docker compose down
+```
+
+Полное удаление локальной базы, включая том:
+
+```bash
+docker compose down -v
+```
+
+Последняя команда удаляет все заказы и предназначена только для явного сброса демонстрационной базы.
+
+## Конфигурация
+
+| Переменная | Значение по умолчанию | Назначение |
+|---|---|---|
+| `HTTP_ADDR` | `:8080` | Адрес HTTP-сервера |
+| `DATABASE_URL` | `postgres://order_service:order_service@localhost:5432/order_service?sslmode=disable` | Строка подключения PostgreSQL |
+| `DB_MAX_CONNS` | `10` | Максимум соединений в пуле |
+| `DB_MIN_CONNS` | `2` | Минимум соединений в пуле |
+| `DB_MAX_CONN_LIFETIME` | `1h` | Максимальное время жизни соединения |
+| `DB_MAX_CONN_IDLE_TIME` | `30m` | Время простоя до закрытия соединения |
+| `DB_HEALTH_CHECK_PERIOD` | `30s` | Период проверки соединений пула |
+| `DB_CONNECT_TIMEOUT` | `5s` | Таймаут подключения и первичного ping |
+| `REQUEST_TIMEOUT` | `10s` | Общий таймаут HTTP-запроса |
+| `SHUTDOWN_TIMEOUT` | `10s` | Время на завершение активных запросов |
+| `TEST_DATABASE_URL` | локальная БД `order_service_test` | БД для интеграционных тестов |
+
+Некорректные числа, длительности и соотношение `DB_MIN_CONNS > DB_MAX_CONNS` останавливают запуск с понятной ошибкой. Реальные пароли в Git добавлять нельзя.
+
+## Миграции
+
+Миграции находятся в `migrations/` и содержат отдельные up/down-файлы:
+
+```text
+000001_initial_schema.up.sql
+000001_initial_schema.down.sql
+```
+
+```bash
+make migrate-up
+make migrate-version
+make migrate-down
+make migrate-test-up
+make migrate-test-down
+```
+
+Команды используют `golang-migrate` версии `v4.18.3`. Можно выполнить тот же шаг без установки утилиты:
+
+```bash
+go run -tags postgres github.com/golang-migrate/migrate/v4/cmd/migrate@v4.18.3 \
+  -path migrations \
+  -database "$DATABASE_URL" \
+  up
+```
+
+Интеграционные тесты создают собственную схему и самостоятельно выполняют SQL up/down. Тестовая БД `order_service_test` создаётся скриптом `deploy/postgres/init/` при инициализации пустого PostgreSQL.
 
 ## Архитектура
 
 ```text
-HTTP request → handler → service → repository interface → in-memory repository
+HTTP request + r.Context() + request_id + deadline
+    → handler
+    → service
+    → repository + transaction
+    → pgxpool
+    → PostgreSQL
 ```
 
-- `internal/handler` разбирает HTTP-запросы, формирует JSON-ответы и отображает ошибки в HTTP-коды;
-- `internal/service` содержит бизнес-правила и зависит только от интерфейса репозитория;
-- `internal/repository/memory` реализует потокобезопасное хранилище в памяти;
-- `internal/order` содержит предметную модель, ошибки и интерфейс хранилища;
-- `cmd/api` собирает зависимости через конструкторы и запускает HTTP-сервер.
+- `internal/handler` — маршруты, JSON, HTTP-коды, request ID, логирование и recovery;
+- `internal/service` — валидация, расчёт стоимости, переходы статусов и история;
+- `internal/order` — модель, предметные ошибки и интерфейс repository;
+- `internal/repository/postgres` — SQL, транзакции и блокировка строки заказа;
+- `internal/repository/memory` — тестовая реализация с атомарной транзакцией;
+- `internal/database` — создание и первичная проверка пула `pgxpool`;
+- `internal/config` — чтение и проверка переменных окружения;
+- `cmd/api` — сборка зависимостей, запуск и graceful shutdown.
 
-## Модель и правила
+Для каждого запроса создаётся deadline из `REQUEST_TIMEOUT`. Handler передаёт его дальше через `request.Context()`. PostgreSQL-операции используют `ExecContext`, `QueryContext` и `QueryRowContext`, поэтому отмена запроса или истечение deadline прерывает SQL и откатывает транзакцию.
 
-Позиция заказа:
-
-```json
-{
-  "name": "Keyboard",
-  "quantity": 1,
-  "price": 500000
-}
-```
-
-- название позиции не может быть пустым;
-- `quantity` должен быть больше нуля;
-- `price` должен быть больше нуля и хранится в минимальных денежных единицах;
-- `total_price` равен сумме `price × quantity`;
-- новый заказ всегда получает статус `new` и начальную запись истории.
-
-Допустимые переходы:
+## Схема PostgreSQL
 
 ```text
-new → processing → completed
-new → cancelled
-processing → cancelled
+orders
+  id BIGSERIAL PK
+  total_price BIGINT, CHECK >= 0
+  status TEXT, CHECK допустимых значений
+  created_at TIMESTAMPTZ
+  ├── 1:N → order_items
+  │          id BIGSERIAL PK
+  │          order_id FK → orders.id ON DELETE CASCADE
+  │          position, name, quantity > 0, price > 0
+  │          UNIQUE(order_id, position)
+  └── 1:N → order_status_history
+             id BIGSERIAL PK
+             order_id FK → orders.id ON DELETE CASCADE
+             status, changed_at
 ```
 
-Статусы `completed` и `cancelled` являются конечными.
+Первичные ключи обеспечивают идентификацию, внешние ключи — ссылочную целостность, `CHECK` — предметные ограничения. `position` сохраняет порядок товаров из запроса.
 
-## API
+Индекс `order_status_history_order_changed_idx (order_id, changed_at, id)` ускоряет запрос истории конкретного заказа с сортировкой по времени и ID. Уникальный индекс `order_items (order_id, position)` защищает порядок и помогает загрузке позиций заказа.
+
+## Транзакции и остановка
+
+Создание заказа, его позиций и первой записи истории выполняется в одной транзакции. При ошибке на любой вставке происходит полный откат.
+
+Смена статуса также транзакционна: repository блокирует строку заказа через `SELECT ... FOR UPDATE`, service проверяет правило перехода, затем статус и история фиксируются вместе. Поэтому параллельные запросы не могут незаметно перезаписать друг друга.
+
+При `SIGINT`/`SIGTERM` сервер:
+
+1. перестаёт принимать новые соединения;
+2. вызывает `http.Server.Shutdown` с `SHUTDOWN_TIMEOUT`;
+3. ждёт завершения активных запросов;
+4. при истечении таймаута принудительно закрывает оставшиеся соединения;
+5. закрывает пул PostgreSQL и пишет JSON-лог `database pool closed`.
+
+Для проверки достаточно нажать один `Ctrl+C` в терминале с приложением.
+
+## REST API
 
 | Метод | Путь | Назначение | Успех |
 |---|---|---|---:|
-| `GET` | `/health` | Проверка доступности | `200` |
+| `GET` | `/health` | Доступность сервиса и PostgreSQL | `200` |
 | `POST` | `/api/v1/orders` | Создание заказа | `201` |
 | `GET` | `/api/v1/orders` | Список заказов | `200` |
-| `GET` | `/api/v1/orders/{id}` | Получение заказа | `200` |
-| `PATCH` | `/api/v1/orders/{id}/status` | Изменение статуса | `200` |
+| `GET` | `/api/v1/orders/{id}` | Заказ по ID | `200` |
+| `PATCH` | `/api/v1/orders/{id}/status` | Смена статуса | `200` |
 | `GET` | `/api/v1/orders/{id}/history` | История статусов | `200` |
 
 Создание заказа:
 
 ```bash
-curl -i http://localhost:8080/api/v1/orders \
+curl -i -X POST http://localhost:8080/api/v1/orders \
   -H 'Content-Type: application/json' \
-  -d '{
-    "items": [
-      {"name": "Keyboard", "quantity": 1, "price": 500000}
-    ]
-  }'
+  -d '{"items":[{"name":"Keyboard","quantity":2,"price":150000}]}'
 ```
 
 Изменение статуса:
@@ -86,7 +210,7 @@ curl -i http://localhost:8080/api/v1/orders \
 ```bash
 curl -i -X PATCH http://localhost:8080/api/v1/orders/1/status \
   -H 'Content-Type: application/json' \
-  -d '{"status": "processing"}'
+  -d '{"status":"processing"}'
 ```
 
 Успешный ответ заказа:
@@ -97,30 +221,19 @@ curl -i -X PATCH http://localhost:8080/api/v1/orders/1/status \
   "items": [
     {
       "name": "Keyboard",
-      "quantity": 1,
-      "price": 500000
+      "quantity": 2,
+      "price": 150000
     }
   ],
-  "total_price": 500000,
+  "total_price": 300000,
   "status": "new",
-  "created_at": "2026-12-07T12:00:00Z"
+  "created_at": "2026-12-26T10:00:00Z"
 }
 ```
 
-История возвращается отдельным эндпоинтом в хронологическом порядке:
-
-```json
-[
-  {
-    "status": "new",
-    "changed_at": "2026-12-07T12:00:00Z"
-  }
-]
-```
+История `new → processing → completed` возвращается массивом в том же порядке. `History` не добавляется в обычный JSON заказа, как и в КР №1.
 
 ## Ошибки
-
-Все ошибки используют один формат:
 
 ```json
 {
@@ -131,89 +244,86 @@ curl -i -X PATCH http://localhost:8080/api/v1/orders/1/status \
 
 | HTTP-код | Код ошибки | Ситуация |
 |---:|---|---|
-| `400` | `INVALID_JSON` | Некорректный JSON, неизвестное поле или несколько JSON-объектов |
+| `400` | `INVALID_JSON` | Некорректный JSON или неизвестное поле |
 | `400` | `INVALID_ORDER` | Невалидные позиции или переполнение стоимости |
 | `400` | `INVALID_STATUS` | Неизвестный целевой статус |
-| `400` | `INVALID_REQUEST` | Некорректный идентификатор |
+| `400` | `INVALID_REQUEST` | Некорректный ID |
 | `404` | `ORDER_NOT_FOUND` | Заказ не найден |
-| `409` | `INVALID_STATUS_TRANSITION` | Переход статуса запрещён |
+| `408` | `REQUEST_CANCELLED` | Запрос отменён до завершения |
+| `409` | `INVALID_STATUS_TRANSITION` | Запрещённый переход статуса |
 | `500` | `INTERNAL_ERROR` | Неожиданная внутренняя ошибка |
+| `503` | `DATABASE_UNAVAILABLE` | PostgreSQL недоступен |
+| `504` | `REQUEST_TIMEOUT` | Истёк deadline запроса |
 
-Внутренние подробности ошибок не возвращаются клиенту. Сервис использует `errors.Is`, а HTTP-слой — `errors.As` для вывода безопасного сообщения `ValidationError`.
-
-## Логирование
-
-Каждый запрос логируется в JSON и содержит:
-
-- `method`;
-- `path`;
-- `status`;
-- `duration`;
-- `request_id`.
-
-`X-Request-ID` возвращается в заголовках ответа. Recovery middleware записывает информацию о панике и возвращает безопасный ответ `500`, не завершая работу сервера.
+Внутренние детали SQL-ошибок не возвращаются клиенту. Каждый запрос получает `X-Request-ID`, а JSON-лог содержит method, path, status, duration и request_id.
 
 ## Swagger
 
-После запуска приложения:
+После запуска доступны:
 
-- UI: [http://localhost:8080/swagger/index.html](http://localhost:8080/swagger/index.html);
-- JSON: [http://localhost:8080/swagger/doc.json](http://localhost:8080/swagger/doc.json);
-- исходные артефакты: `docs/docs.go`, `docs/swagger.json`, `docs/swagger.yaml`.
+- UI: `http://localhost:8080/swagger/index.html`;
+- JSON: `http://localhost:8080/swagger/doc.json`;
+- исходники: `docs/docs.go`, `docs/swagger.json`, `docs/swagger.yaml`.
 
-Для регенерации документации:
+Перегенерация:
 
 ```bash
 make swagger
 ```
 
-Команда использует зафиксированную версию `swag`, поэтому отдельная глобальная установка не требуется.
+Используется зафиксированная версия `swag v1.16.6`.
 
-## Запуск
+## Тесты
 
-Требуется Go 1.22 или новее.
+Модульные и API-тесты без внешней БД:
 
 ```bash
-go mod download
-go run ./cmd/api
+make test
+go test -race ./...
 ```
 
-По умолчанию сервер слушает `:8080`. Адрес можно изменить переменной `HTTP_ADDR`:
+Интеграционные тесты выполняются на реальном PostgreSQL:
 
 ```bash
-HTTP_ADDR=127.0.0.1:9090 go run ./cmd/api
+docker compose up -d postgres
+make test-integration
+make test-integration-race
 ```
 
-Проверка:
+Без `make`:
 
 ```bash
-curl http://localhost:8080/health
+go test -tags=integration ./internal/repository/postgres -count=1 -v
+go test -race -tags=integration ./internal/repository/postgres -count=1 -v
 ```
 
-## Проверка
+Для последних двух команд переменная `TEST_DATABASE_URL` должна указывать на существующую БД. Значение по умолчанию уже настроено в Makefile.
+
+Полная локальная проверка:
 
 ```bash
-go test ./...
-go test ./internal/service/... -cover
-go vet ./...
+make fmt
+make vet
+make test-all
 go build ./...
 ```
 
-Модульные тесты используют `testify/require`, описывают успешные и ошибочные сценарии table-driven и подменяют репозиторий через интерфейс. Покрытие пакета `internal/service` составляет 100%.
+Интеграционные тесты проверяют up/down на пустой схеме, сохранение заказа с позициями и историей, откат при ошибке вставки позиции, откат при ошибке вставки истории и отменённый context. Каждый тест использует отдельную PostgreSQL-схему.
 
-## Структура проекта
+## Проверка сохранения данных после перезапуска
 
-```text
-cmd/api/main.go
-docs/
-internal/handler/
-internal/order/
-internal/repository/memory/
-internal/service/
+```bash
+curl http://localhost:8080/api/v1/orders/1
+curl http://localhost:8080/api/v1/orders/1/history
 ```
 
-## Ограничения текущего этапа
+Остановите приложение одним `Ctrl+C`, запустите его снова с той же `DATABASE_URL` и повторите запросы. ID, позиции, статус и история сохранятся.
 
-- хранилище находится в памяти;
-- аутентификация и авторизация не реализованы;
-- PostgreSQL, миграции, Docker и интеграционные тесты вынесены в следующие этапы проекта.
+## Материалы к защите
+
+- `DEFENSE.md` — полный план подготовки на русском и китайском;
+- `defense/presentation.html` — четырёхслайдовая презентация на русском;
+- `defense/demo.sh` — проверяемый сценарий API для живого демо;
+- `defense/package-code.sh` — создание локального архива `defense/all-code.zip` со всеми исходниками и материалами.
+
+Реализованное расширение: Docker Compose. JWT, каталог, корзина и gRPC не реализованы и не требуются для базовой версии.
