@@ -1,6 +1,7 @@
 DATABASE_URL ?= postgres://order_service:order_service@localhost:5432/order_service?sslmode=disable
 TEST_DATABASE_URL ?= postgres://order_service:order_service@localhost:5432/order_service_test?sslmode=disable
 GO ?= go
+SWAG_COMMAND = $(GO) tool swag
 MIGRATE_COMMAND = $(GO) run -tags postgres github.com/golang-migrate/migrate/v4/cmd/migrate@v4.18.3 -path migrations -database "$(DATABASE_URL)"
 MIGRATE_TEST_COMMAND = $(GO) run -tags postgres github.com/golang-migrate/migrate/v4/cmd/migrate@v4.18.3 -path migrations -database "$(TEST_DATABASE_URL)"
 
@@ -34,7 +35,7 @@ vet:
 	$(GO) vet ./...
 
 swagger:
-	$(GO) run github.com/swaggo/swag/cmd/swag init -g cmd/api/main.go -o docs --parseDependency --parseInternal
+	$(SWAG_COMMAND) init -g cmd/api/main.go -o docs --parseDependency --parseInternal
 
 check: fmt vet test build
 
